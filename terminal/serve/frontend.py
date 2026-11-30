@@ -1887,6 +1887,11 @@ class OutputParser:
         what it holds; #4686: so does a call body moved out of the buffer while it streams)."""
         return not self.buf and not self._held and not self._scan_parts
 
+    @property
+    def has_pending_stop_call(self) -> bool:
+        """Whether a natural stop can release a call already held from reasoning."""
+        return self.state == "reasoning" and self.clean and any(call is not None for _, call in self.pending)
+
     def _ok_at(self, p: int) -> bool:
         """self.buf[p] would open a call: at the start of a line, outside a code fence and inline code."""
         snap = self._snap()
@@ -3076,6 +3081,10 @@ class Hy4OutputParser(OutputParser):
                          declared_only=declared_only, deferred=deferred)
         from serve import hy4_dialect
         self._dialect = hy4_dialect.Hy4Dialect()
+
+    @property
+    def has_pending_stop_call(self) -> bool:
+        return self._dialect.state == "text" and not self._dialect.buf and super().has_pending_stop_call
 
     def feed(self, delta: str) -> list[Event]:
         return super().feed(self._dialect.feed(delta))
