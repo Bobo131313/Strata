@@ -6205,6 +6205,39 @@ class Service:
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
         raw_ids = []                                    # every generated id (STRATA_DEBUG: dump raw model text)
+        def inject(extra, *, close_reasoning=False):
+            nonlocal n, thinking_n
+            # The closer is in the fixed server prefix, before any forced call opener.
+            # Wait for its newline as the ordinary parser does for accounting.
+            marker = THINK_END + "\n"
+            held = ""
+            for t in extra:
+                n += 1
+                raw_ids.append(t)
+                thinking_n += (parser.state in ("reasoning", "rcall") or getattr(parser, "reasoning_now", False))
+                piece = detok.push(t)
+                if close_reasoning:
+                    before, delimiter, after = (held + piece).partition(marker)
+                    if delimiter:
+                        evs = parser.feed(before)
+                        evs += parser.close_reasoning_from_server()
+                        evs += parser.feed("\n" + after)
+                        held, close_reasoning = "", False
+                    else:
+                        keep = parser._hold(before, (marker,))
+                        end = len(before) - keep
+                        held = before[end:]
+                        evs = parser.feed(before[:end])
+                else:
+                    evs = parser.feed(piece)
+                evs = cut(evs)
+                self._note(n, evs, st, rate)
+                for ev in evs:
+                    yield "event", ev
+            if held:
+                for ev in cut(parser.feed(held)):
+                    yield "event", ev
+
         admission_rejected = False                      # #3040: the engine's batch slots refused it before it read anything
         emb, self.embeddings.path = getattr(self.embeddings, "path", None), None   # this run's to delete now
         img_keys, self.embeddings.keys = getattr(self.embeddings, "keys", None), None
@@ -6548,14 +6581,7 @@ class Service:
                             if max_new - n - len(extra) >= 1:
                                 print("[strata] the reply ended inside its thinking with no answer: closing the "
                                       "thinking once and continuing (reasoning_close_retry)", flush=True)
-                                for t in extra:
-                                    n += 1
-                                    raw_ids.append(t)
-                                    thinking_n += parser.state in ("reasoning", "rcall")
-                                    evs = cut(parser.feed(detok.push(t)))
-                                    self._note(n, evs, st, rate)
-                                    for ev in evs:
-                                        yield "event", ev
+                                yield from inject(extra, close_reasoning=True)
                                 prompt = prompt + seg + extra
                                 finish = "length"
                                 continue
@@ -6644,14 +6670,7 @@ class Service:
                             print(f"[strata] thinking budget reached ({reached} tokens): wrapping up the thinking"
                                   + (" (a thinking turn the model opened again: the answer is opened too)" if opener else ""),
                                   flush=True)
-                        for t in extra:
-                            n += 1
-                            raw_ids.append(t)
-                            thinking_n += (parser.state in ("reasoning", "rcall") or getattr(parser, "reasoning_now", False))
-                            evs = cut(parser.feed(detok.push(t)))
-                            self._note(n, evs, st, rate)
-                            for ev in evs:
-                                yield "event", ev
+                        yield from inject(extra, close_reasoning=wrap and not self.inkling)
                         if stops is not None and stops.hit is not None:
                             finish = "stop"
                             break

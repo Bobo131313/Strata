@@ -2137,7 +2137,17 @@ class OutputParser:
         `</think>` or "</think>...", or closed by the same quote right after it.  A quote that closes a sentence
         (`...number only."</think>2`) is no quoting of the tag: GLM ends short reasoning that way and answers on the
         same line, which the old test kept as reasoning, leaving the answer empty.  None while the character after the
-        tag has not arrived."""
+        tag has not arrived.  A tag the model wrote inside an open Markdown fence is literal reasoning text too."""
+        # STR-B003-A: the model showing the format in an example (``` + line break + tag) is still thinking: a fence
+        # open at the candidate makes the tag text, not the end of the reasoning.  Ask the existing tracking what it
+        # would be at the candidate and put it back exactly as it was (as _ok_at does), so the rules below read the
+        # state the reasoning had before this tag.
+        snap = self._snap()
+        self._track(self.buf[:i])
+        fenced = bool(self.fence)
+        self._restore(snap)
+        if fenced:
+            return True
         head = self.line + self.buf[:i]
         before = self.buf[i - 1] if i else self.line[-1:]
         after = self.buf[i + len(THINK_END):]
@@ -2568,6 +2578,20 @@ class OutputParser:
             self._held = self._prefixed(len(delta))
         return self._feed()
 
+    def _start_answer(self) -> None:
+        self.state, self.lead, self.after_think = "content", True, True
+        self._reset_track()
+
+    def close_reasoning_from_server(self) -> list[Event]:
+        """Consume the server's own closer after its preceding text has been fed."""
+        if self.state != "reasoning":
+            return self.feed(THINK_END)
+        # Any held model text belongs to the reasoning, including partial markup.
+        held = self.buf + self._held
+        self.buf = self._held = ""
+        self._start_answer()
+        return [Event("reasoning", held)] if held else []
+
     def _feed(self) -> list[Event]:
         out: list[Event] = []
         while True:
@@ -2679,8 +2703,7 @@ class OutputParser:
                 if i:
                     out.append(Event("reasoning", self._track(self.buf[:i])))
                 self.buf = self.buf[i + len(THINK_END):]
-                self.state, self.lead, self.after_think = "content", True, True
-                self._reset_track()                               # the answer's own text starts here
+                self._start_answer()
             elif self.state == "content":
                 if self.lead:                                   # newlines right after </think> or a call
                     stripped = self.buf.lstrip("\n")
