@@ -76,3 +76,55 @@ class BudgetAliasPrecedence(unittest.TestCase):
             for shared in (False, True):
                 with self.subTest(request=request, shared=shared):
                     self.assert_generation_budget(request, expected, shared=shared)
+
+    def assert_rejected(self, request, *, shared=True):
+        tok = HoldTokenizer()
+        engine = RecordingEngine(tok, ["Checking.\n</think>\n\nDone."])
+        engine.can_hold = True
+        service = Service(engine, tok, None)
+        service.reasoning_close_retry = False
+        if shared:
+            self.assertEqual(service.set_shared({CANONICAL: 4096}), {CANONICAL: 4096})
+        request = service.with_shared({"max_completion_tokens": CAP, **request}, "openai")
+        ids = tok.encode("<|im_start|>assistant\n<think>\n", parse_special=True)
+        with self.assertRaises(ValueError):
+            list(service.run(ids, True, [], request["max_completion_tokens"], request,
+                             threading.Event()))
+
+    def test_b007_t09_null_canonical_and_valid_request_alias(self):
+        # A null under the canonical name does not hide a request that named an alias.
+        self.assert_generation_budget({CANONICAL: None, "thinking_token_budget": 512}, 512)
+
+    def test_b007_t10_null_higher_priority_alias_and_valid_lower_alias(self):
+        # A null higher-priority alias falls through to the next named name.
+        self.assert_generation_budget({"thinking_token_budget": None, "thinking_budget": 512}, 512)
+
+    def test_b007_t11_negative_budget_suppresses(self):
+        # A negative value is a whole number that means no budget: it turns the shared one off.
+        self.assert_generation_budget({CANONICAL: -5}, None)
+
+    def test_b007_t12_integral_float_budget_is_normalized(self):
+        self.assert_generation_budget({CANONICAL: 512.0}, 512)
+
+    def test_b007_t13_invalid_winning_value_is_rejected_not_fallen_through(self):
+        # The invalid canonical value wins over the valid lower alias, and is rejected (a 400),
+        # rather than ignored in favor of the valid alias.
+        self.assert_rejected({CANONICAL: "lots", "thinking_token_budget": 512})
+
+    def test_b007_t14_zero_overrides_nonzero_shared_default(self):
+        # An explicit 0 wins over a nonzero shared default and disables the budget.
+        self.assert_generation_budget({CANONICAL: 0}, None)
+
+    def test_b007_t15_shared_settings_reject_nonempty_aliases(self):
+        tok = HoldTokenizer()
+        service = Service(RecordingEngine(tok, ["Checking.\n</think>\n\nDone."]), tok, None)
+        self.assertEqual(service.shared, {})
+        for alias in ("thinking_token_budget", "thinking_budget", "thinking_budget_tokens"):
+            with self.subTest(alias=alias):
+                with self.assertRaises(ValueError):
+                    service.set_shared({alias: 512})
+                self.assertEqual(service.shared, {})  # unchanged after each rejection
+
+
+if __name__ == "__main__":
+    unittest.main()
